@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Photo Combiner — single image from many</title>
+  <style>
+    :root{--bg:#0f172a;--card:#0b1220;--accent:#06b6d4;--muted:#94a3b8}
+    html,body{height:100%;margin:0;font-family:Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;color:#e6eef6;background:linear-gradient(180deg,var(--bg),#071028);}
+    .wrap{max-width:1100px;margin:28px auto;padding:20px;background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:12px;box-shadow:0 6px 24px rgba(2,6,23,0.6)}
+    h1{margin:0 0 8px;font-size:20px}
+    p.lead{margin:0 0 16px;color:var(--muted)}
+    .controls{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+    .card{background:rgba(255,255,255,0.02);padding:12px;border-radius:10px}
+    input[type=file]{display:inline-block}
+    label{font-size:13px;color:var(--muted)}
+    .thumbs{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+    .thumb{width:96px;height:96px;border-radius:8px;overflow:hidden;background:#061223;display:flex;align-items:center;justify-content:center;position:relative;cursor:grab}
+    .thumb img{max-width:100%;max-height:100%;object-fit:cover}
+    .thumb .ix{position:absolute;right:6px;top:6px;background:rgba(0,0,0,0.5);border-radius:6px;padding:2px 6px;font-size:12px}
+    .actions{display:flex;gap:8px;align-items:center}
+    button{background:var(--accent);border:none;color:#012;padding:8px 12px;border-radius:8px;cursor:pointer}
+    button.secondary{background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted)}
+    canvas{max-width:100%;border-radius:8px;margin-top:16px;background:white}
+    .settings{display:flex;gap:10px;align-items:center}
+    .small{font-size:13px;color:var(--muted)}
+    .hint{font-size:12px;color:var(--muted);margin-top:8px}
+    .downloadLink{display:inline-block;margin-left:8px}
+    .footer{margin-top:12px;font-size:13px;color:var(--muted)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Photo Combiner</h1>
+    <p class="lead">Upload multiple photos and combine them into a single downloadable image. Rearrange thumbnails by drag & drop. Works fully in your browser — nothing is uploaded to a server.</p>
+
+    <div class="controls">
+      <div class="card">
+        <label class="small">Choose images</label><br />
+        <input id="files" type="file" accept="image/*" multiple />
+        <div class="hint">Tip: you can drag & drop thumbnails to reorder before combining.</div>
+      </div>
+
+      <div class="card settings">
+        <label class="small">Layout</label>
+        <select id="layout">
+          <option value="grid">Grid (auto)</option>
+          <option value="vertical">Vertical stack</option>
+          <option value="horizontal">Horizontal strip</option>
+        </select>
+        <label class="small">Max width (px)</label>
+        <input id="maxWidth" type="number" value="2000" style="width:110px" />
+        <label class="small">Padding (px)</label>
+        <input id="pad" type="number" value="6" style="width:60px" />
+        <label class="small">Background</label>
+        <input id="bg" type="color" value="#ffffff" />
+      </div>
+
+      <div class="card actions">
+        <button id="combine">Combine & Download</button>
+        <button id="clear" class="secondary">Clear</button>
+      </div>
+    </div>
+
+    <div id="thumbs" class="thumbs" aria-live="polite"></div>
+
+    <canvas id="canvas" style="display:block"></canvas>
+
+    <div class="footer">How to deploy on GitHub Pages: create a new repo, add this file as <code>index.html</code>, push, then enable Pages from the repository settings (branch: main, folder: root). Your page will be hosted at <code>https://&lt;your-user&gt;.github.io/&lt;repo&gt;/</code>.</div>
+  </div>
+
+  <script>
+    // Utilities
+    const $ = (s) => document.querySelector(s);
+    const $$ = (s) => Array.from(document.querySelectorAll(s));
+
+    const input = $('#files');
+    const thumbs = $('#thumbs');
+    const canvas = $('#canvas');
+    const combineBtn = $('#combine');
+    const clearBtn = $('#clear');
+    const layoutSelect = $('#layout');
+    const maxWidthInput = $('#maxWidth');
+    const padInput = $('#pad');
+    const bgInput = $('#bg');
+
+    let items = []; // {file, url, image, id}
+
+    function uid(){return Math.random().toString(36).slice(2,9)}
+
+    input.addEventListener('change', async (e)=>{
+      const files = Array.from(e.target.files || []);
+      await addFiles(files);
+      input.value = '';
+    });
+
+    async function addFiles(files){
+      const newFiles = files.map(f=>({file:f,id:uid(),url:URL.createObjectURL(f)}));
+      items = items.concat(newFiles);
+      renderThumbs();
+    }
+
+    function renderThumbs(){
+      thumbs.innerHTML = '';
+      items.forEach((it, i)=>{
+        const d = document.createElement('div'); d.className='thumb'; d.draggable=true; d.dataset.id = it.id;
+        const ix = document.createElement('div'); ix.className='ix'; ix.textContent = i+1;
+        const img = document.createElement('img'); img.src = it.url; img.alt = it.file ? it.file.name : 'image';
+        d.appendChild(img); d.appendChild(ix);
+        thumbs.appendChild(d);
+      });
+      attachDragHandlers();
+    }
+
+    // Drag & drop reorder within thumbs
+    function attachDragHandlers(){
+      let dragId = null;
+      $$('.thumb').forEach(el=>{
+        el.addEventListener('dragstart', (e)=>{dragId = el.dataset.id; el.style.opacity=0.5});
+        el.addEventListener('dragend', (e)=>{dragId=null; el.style.opacity=''; renderThumbs()});
+        el.addEventListener('dragover', (e)=>{e.preventDefault(); el.style.outline='2px dashed rgba(255,255,255,0.06)'});
+        el.addEventListener('dragleave', ()=>{el.style.outline=''});
+        el.addEventListener('drop', (e)=>{
+          e.preventDefault(); el.style.outline=''; const targetId = el.dataset.id;
+          if(!dragId || dragId===targetId) return;
+          const from = items.findIndex(x=>x.id===dragId);
+          const to = items.findIndex(x=>x.id===targetId);
+          const [m] = items.splice(from,1);
+          items.splice(to,0,m);
+          renderThumbs();
+        });
+      });
+    }
+
+    clearBtn.addEventListener('click', ()=>{
+      items.forEach(it=>URL.revokeObjectURL(it.url)); items=[]; thumbs.innerHTML=''; canvas.width=0; canvas.height=0; canvas.style.display='none';
+    });
+
+    combineBtn.addEventListener('click', async ()=>{
+      if(items.length===0){alert('Add some images first.');return}
+      combineBtn.disabled = true; combineBtn.textContent='Working...';
+      try{
+        await combineImages();
+      }catch(err){console.error(err); alert('Error: '+err.message)}
+      combineBtn.disabled=false; combineBtn.textContent='Combine & Download';
+    });
+
+    function loadImage(url){
+      return new Promise((res,rej)=>{
+        const img = new Image(); img.onload = ()=>res(img); img.onerror = rej; img.src = url; img.crossOrigin='anonymous';
+      });
+    }
+
+    async function combineImages(){
+      // load all images (in current order)
+      const loaded = await Promise.all(items.map(it=>loadImage(it.url)));
+      const n = loaded.length;
+      const layout = layoutSelect.value;
+      const pad = Math.max(0, Number(padInput.value) || 0);
+      const bg = bgInput.value || '#ffffff';
+      const maxWidth = Math.max(200, Number(maxWidthInput.value) || 2000);
+
+      // determine grid
+      let cols=1, rows=n;
+      if(layout==='grid'){
+        cols = Math.ceil(Math.sqrt(n));
+        rows = Math.ceil(n/cols);
+      }else if(layout==='horizontal'){
+        cols = n; rows = 1;
+      }else{ // vertical
+        cols = 1; rows = n;
+      }
+
+      // choose cell size based on maxWidth and cols
+      const cellW = Math.floor((maxWidth - pad*(cols-1)) / cols);
+      // we will scale each image to fit within cellW while preserving aspect, then compute canvas dims
+      // compute widths and heights in pixels
+      const cellSizes = loaded.map(img=>{
+        const scale = Math.min(1, cellW / img.width);
+        const w = Math.round(img.width * scale);
+        const h = Math.round(img.height * scale);
+        return {w,h,ow:img.width,oh:img.height};
+      });
+
+      // compute column widths (max of heights per row matter for vertical stacking) - simpler: use uniform cellW and compute row heights based on scaled heights.
+      const rowHeights = [];
+      for(let r=0;r<rows;r++){
+        let maxh = 0;
+        for(let c=0;c<cols;c++){
+          const index = r*cols + c;
+          if(index>=n) continue;
+          maxh = Math.max(maxh, cellSizes[index].h);
+        }
+        rowHeights.push(maxh);
+      }
+
+      const canvasWidth = (cols*cellW) + (pad*(cols-1));
+      const canvasHeight = rowHeights.reduce((a,b)=>a+b,0) + (pad*(rows-1));
+
+      // set canvas size (cap height to avoid ridiculously big outputs but allow large sizes)
+      canvas.width = canvasWidth; canvas.height = canvasHeight; canvas.style.display='block';
+      const ctx = canvas.getContext('2d');
+      // fill background
+      ctx.fillStyle = bg; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+      // draw images
+      let y=0;
+      for(let r=0;r<rows;r++){
+        let x=0;
+        for(let c=0;c<cols;c++){
+          const idx = r*cols + c; if(idx>=n) break;
+          const img = loaded[idx];
+          const sz = cellSizes[idx];
+          // center image inside the cell (cellW x rowHeights[r])
+          const destW = sz.w; const destH = sz.h;
+          const destX = x + Math.round((cellW - destW)/2);
+          const destY = y + Math.round((rowHeights[r] - destH)/2);
+          ctx.drawImage(img, 0, 0, img.width, img.height, destX, destY, destW, destH);
+          x += cellW + pad;
+        }
+        y += rowHeights[r] + pad;
+      }
+
+      // create download link
+      canvas.toBlob((blob)=>{
+        if(!blob){alert('Failed to render image');return}
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = 'combined.jpg';
+        a.click();
+        setTimeout(()=>URL.revokeObjectURL(url), 60000);
+      }, 'image/jpeg', 0.92);
+    }
+
+    // allow drag & drop files onto the page
+    document.addEventListener('dragover', (e)=>{e.preventDefault();});
+    document.addEventListener('drop', (e)=>{
+      e.preventDefault();
+      const f = Array.from(e.dataTransfer.files || []).filter(x=>x.type.startsWith('image/'));
+      if(f.length) addFiles(f);
+    });
+
+  </script>
+</body>
+</html>
